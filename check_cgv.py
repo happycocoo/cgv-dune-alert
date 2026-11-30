@@ -44,18 +44,29 @@ def load_targets():
 
 
 def resolve_place_id(browser, theater):
-    """네이버 PC 검색 결과의 극장 플레이스 링크에서 ID를 찾는다."""
+    """네이버 PC 검색 결과의 플레이스 링크 후보를 모은 뒤, 실제 상영시간표가 있는 곳을 고른다."""
     ctx = browser.new_context(locale="ko-KR", viewport={"width": 1400, "height": 2000})
     pg = ctx.new_page()
+    mctx = browser.new_context(locale="ko-KR", viewport={"width": 420, "height": 2400}, user_agent=UA_MOBILE)
+    mpg = mctx.new_page()
+    seen = []
     try:
         for q in (f"{theater} 상영시간표", theater):
             pg.goto("https://search.naver.com/search.naver?query=" + quote(q), wait_until="networkidle", timeout=60000)
-            html = pg.content()
-            ids = re.findall(r"(?:/place/|placeId[\"'=:\s]+)(\d{6,})", html)
-            if ids:
-                return max(set(ids), key=ids.count)
+            for i in re.findall(r"(?:/place/|placeId[\"'=:\s]+)(\d{6,})", pg.content()):
+                if i not in seen:
+                    seen.append(i)
+        for pid in seen[:8]:
+            mpg.goto(f"https://m.place.naver.com/place/{pid}/movie", wait_until="networkidle", timeout=60000)
+            mpg.wait_for_timeout(1500)
+            text = sq(mpg.inner_text("body"))
+            if "상영시간표" in text or re.search(r"\d{1,2}\.\d{1,2}\((?:오늘|[월화수목금토일])\)", text):
+                print(f"place candidate {pid}: OK ({text[:30]})")
+                return pid
+            print(f"place candidate {pid}: no schedule ({text[:30]})")
     finally:
         ctx.close()
+        mctx.close()
     raise RuntimeError(f"'{theater}' 의 네이버 플레이스 ID를 찾지 못함 (targets.json 에 place_id 를 직접 넣어 주세요)")
 
 
