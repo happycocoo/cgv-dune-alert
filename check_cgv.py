@@ -205,7 +205,7 @@ def main():
         label = {"no_date": "날짜 미오픈", "date_no_movie": "날짜 열림, 영화 없음", "movie_no_format": "영화 있음, 상영관 없음"}
         lines = [f"- {t['theater']} {pretty_date(t['date'])} {t['movie']} {t.get('format','')}: {label.get(s, s)}"
                  for t, s, _ in results]
-        send_kakao("[테스트] CGV 체크 정상 동작\n" + ("\n".join(lines) or "감시 중인 항목 없음"),
+        send_kakao("[테스트] 예매 알림 체크 정상 동작\n" + ("\n".join(lines) or "감시 중인 항목 없음"),
                    "https://github.com/happycocoo/cgv-dune-alert")
 
     all_done = False
