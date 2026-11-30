@@ -32,3 +32,20 @@ CGV 사이트는 해외 서버(GitHub) 접속을 차단하므로, 네이버 플�
 - refresh token은 약 2개월 유효합니다(1월 1일까지는 충분). 만료되면 1-6, 1-7을 다시 하고 시크릿을 바꿔 주세요.
 - 날짜/영화/상영관은 워크플로 파일의 `TARGET_DATE`, `MOVIE_KEYWORDS`, `FORMAT_KEYWORD` 기본값에서 바꿀 수 있습니다.
 - Actions → Run workflow 에서 날짜·영화를 바꿔 테스트할 수 있습니다 (수동 실행은 자동 중지되지 않음).
+
+## 감시 목록 바꾸기 (targets.json)
+GitHub에서 `targets.json` 파일을 열고 연필(✏️) 버튼으로 수정 → Commit changes.
+항목 하나 = 극장 · 날짜 · 영화 · 상영관 1건이며, 오픈되면 그 항목만 1번 알림이 갑니다.
+
+```json
+[
+  {"id": "centum-dune3-imax-20270101", "theater": "CGV 센텀시티", "place_id": "13082085",
+   "date": "2027-01-01", "movie": "듄", "format": "IMAX"},
+  {"id": "yongsan-dune3-imax-20270102", "theater": "CGV 용산아이파크몰", "place_id": "12298207",
+   "date": "2027-01-02", "movie": "듄", "format": "IMAX"}
+]
+```
+- `id`: 아무 이름이나, 항목마다 다르게
+- `place_id`: 모르면 `""` 로 두면 극장 이름으로 자동 검색 (로그에 찾은 번호가 나옴)
+- `format`: IMAX, 4DX, SCREENX, Dolby 등 상영관 이름에 들어가는 단어. `""` 면 상영관 상관없이 영화만
+- 알림을 보낸 항목은 `notified.json` 에 자동 기록되고, 모든 항목이 끝나면 자동으로 멈춥니다.

@@ -177,6 +177,7 @@ def main():
             key = (t["place_id"], t["date"])
             if key not in cache:
                 cache[key] = fetch_schedule(page, *key)
+                print(f"page for {key}: {cache[key][:40]}")
             status, detail = evaluate(cache[key], t)
             print(f"[{t['id']}] {t['theater']} {t['date']} {t['movie']} {t.get('format','')} -> {status} | {detail[:150]}")
             results.append((t, status, detail))
