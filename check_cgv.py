@@ -43,14 +43,19 @@ def load_targets():
     return json.loads(TARGETS_FILE.read_text(encoding="utf-8")), False
 
 
-def resolve_place_id(page, theater):
-    url = "https://search.naver.com/search.naver?query=" + quote(f"{theater} 상영시간표")
-    page.goto(url, wait_until="networkidle", timeout=60000)
-    hrefs = page.eval_on_selector_all('a[href*="/place/"]', "els => els.map(e => e.getAttribute('href'))")
-    for h in hrefs:
-        m = re.search(r"/place/(\d+)", h or "")
-        if m:
-            return m.group(1)
+def resolve_place_id(browser, theater):
+    """네이버 PC 검색 결과의 극장 플레이스 링크에서 ID를 찾는다."""
+    ctx = browser.new_context(locale="ko-KR", viewport={"width": 1400, "height": 2000})
+    pg = ctx.new_page()
+    try:
+        for q in (f"{theater} 상영시간표", theater):
+            pg.goto("https://search.naver.com/search.naver?query=" + quote(q), wait_until="networkidle", timeout=60000)
+            html = pg.content()
+            ids = re.findall(r"(?:/place/|placeId[\"'=:\s]+)(\d{6,})", html)
+            if ids:
+                return max(set(ids), key=ids.count)
+    finally:
+        ctx.close()
     raise RuntimeError(f"'{theater}' 의 네이버 플레이스 ID를 찾지 못함 (targets.json 에 place_id 를 직접 넣어 주세요)")
 
 
@@ -167,7 +172,7 @@ def main():
         cache = {}
         for t in active:
             if not t.get("place_id"):
-                t["place_id"] = resolve_place_id(page, t["theater"])
+                t["place_id"] = resolve_place_id(browser, t["theater"])
                 print(f"::notice::{t['theater']} -> place_id {t['place_id']} (targets.json 에 넣어 두면 더 빠릅니다)")
             key = (t["place_id"], t["date"])
             if key not in cache:
