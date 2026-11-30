@@ -187,8 +187,15 @@ def main():
                 print(f"::notice::{t['theater']} -> place_id {t['place_id']} (targets.json 에 넣어 두면 더 빠릅니다)")
             key = (t["place_id"], t["date"])
             if key not in cache:
-                cache[key] = fetch_schedule(page, *key)
-                print(f"page for {key}: {cache[key][:40]}")
+                try:
+                    cache[key] = fetch_schedule(page, *key)
+                    print(f"page for {key}: {cache[key][:40]}")
+                except Exception as e:
+                    cache[key] = None
+                    print(f"::warning::{t['theater']} {t['date']} 페이지 읽기 실패 (다음 실행에 다시 시도): {str(e)[:200]}")
+            if cache[key] is None:
+                results.append((t, "error", ""))
+                continue
             status, detail = evaluate(cache[key], t)
             print(f"[{t['id']}] {t['theater']} {t['date']} {t['movie']} {t.get('format','')} -> {status} | {detail[:150]}")
             results.append((t, status, detail))
@@ -202,11 +209,14 @@ def main():
             newly_done.append(t["id"])
 
     if DEBUG and not newly_done:
-        label = {"no_date": "날짜 미오픈", "date_no_movie": "날짜 열림, 영화 없음", "movie_no_format": "영화 있음, 상영관 없음"}
+        label = {"error": "확인 실패", "no_date": "날짜 미오픈", "date_no_movie": "날짜 열림, 영화 없음", "movie_no_format": "영화 있음, 상영관 없음"}
         lines = [f"- {t['theater']} {pretty_date(t['date'])} {t['movie']} {t.get('format','')}: {label.get(s, s)}"
                  for t, s, _ in results]
         send_kakao("[테스트] 예매 알림 체크 정상 동작\n" + ("\n".join(lines) or "감시 중인 항목 없음"),
                    "https://github.com/happycocoo/cgv-dune-alert")
+
+    if results and all(st == "error" for _, st, _ in results):
+        raise RuntimeError("모든 항목의 페이지 읽기에 실패했습니다 (네이버 차단/구조 변경 가능성)")
 
     all_done = False
     if not is_test:
