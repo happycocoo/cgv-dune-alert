@@ -1,77 +1,97 @@
-"""CGV 센텀시티 / 듄 파트 3 IMAX / 지정 날짜 예매 오픈 여부를 확인하고 카카오톡(나에게 보내기)으로 알림.
+"""CGV 예매 오픈 알림: targets.json 의 (극장, 날짜, 영화, 상영관) 목록을 확인하고 카카오톡(나에게 보내기)으로 알림.
 
 CGV 사이트는 해외(GitHub) 서버 접속을 차단하므로, 네이버 플레이스의 날짜별 상영시간표(CGV 데이터)를 읽는다.
+- targets.json : 감시할 목록. place_id 를 비워 두면 theater 이름으로 네이버에서 찾아 로그에 출력한다.
+- notified.json: 이미 알림을 보낸 항목 id 목록 (각 항목은 1번만 알림).
 """
+import datetime as dt
 import json
 import os
 import re
 import sys
+from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from playwright.sync_api import sync_playwright
 
-TARGET_DATE = os.environ.get("TARGET_DATE", "2027-01-01")        # YYYY-MM-DD
-NAVER_PLACE_ID = os.environ.get("NAVER_PLACE_ID", "13082085")    # 네이버 플레이스: CGV 신세계백화점센텀시티점
-MOVIE_KEYWORDS = [k.strip() for k in os.environ.get("MOVIE_KEYWORDS", "듄").split(",") if k.strip()]
-FORMAT_KEYWORD = os.environ.get("FORMAT_KEYWORD", "IMAX")
+ROOT = Path(__file__).resolve().parent
+TARGETS_FILE = ROOT / "targets.json"
+STATE_FILE = ROOT / "notified.json"
 DEBUG = os.environ.get("DEBUG", "false").lower() == "true"
 NOTIFY = os.environ.get("NOTIFY", "true").lower() == "true"
-BOOK_URL = "https://cgv.co.kr/cnm/bzplcCgv/0089001"
-PLACE_URL = f"https://m.place.naver.com/place/{NAVER_PLACE_ID}/movie?datefilter={TARGET_DATE}"
+KST = dt.timezone(dt.timedelta(hours=9))
+UA_MOBILE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
 
 
 def sq(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
 
-def check():
-    """returns (status, detail). status: 'imax' | 'movie_no_imax' | 'date_no_movie' | 'no_date'"""
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        ctx = browser.new_context(
-            locale="ko-KR", viewport={"width": 420, "height": 2400},
-            user_agent=("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
-                        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"))
-        pg = ctx.new_page()
-        last_err = None
-        for attempt in range(3):
-            try:
-                pg.goto(PLACE_URL, wait_until="networkidle", timeout=60000)
-                pg.wait_for_timeout(2000)
-                text = sq(pg.inner_text("body"))
-                if "상영시간표" in text or re.search(r"\d{1,2}\.\d{1,2}\((?:오늘|[월화수목금토일])\)", text):
-                    break
-                last_err = "페이지에 상영 정보가 없음: " + text[:200]
-            except Exception as e:
-                last_err = str(e)
-            pg.wait_for_timeout(5000)
-        else:
-            browser.close()
-            raise RuntimeError(last_err)
-        browser.close()
+def load_targets():
+    # 수동 테스트: TEST_DATE 가 있으면 targets.json 대신 그 1건만 확인 (상태 저장 안 함)
+    if os.environ.get("TEST_DATE"):
+        return [{
+            "id": "manual-test",
+            "theater": os.environ.get("TEST_THEATER") or "CGV 센텀시티",
+            "place_id": os.environ.get("TEST_PLACE_ID") or ("13082085" if not os.environ.get("TEST_THEATER") else ""),
+            "date": os.environ["TEST_DATE"],
+            "movie": os.environ.get("TEST_MOVIE") or "듄",
+            "format": os.environ.get("TEST_FORMAT") or "IMAX",
+        }], True
+    return json.loads(TARGETS_FILE.read_text(encoding="utf-8")), False
 
-    text = text.split("이용약관")[0]
+
+def resolve_place_id(page, theater):
+    url = "https://search.naver.com/search.naver?query=" + quote(f"{theater} 상영시간표")
+    page.goto(url, wait_until="networkidle", timeout=60000)
+    hrefs = page.eval_on_selector_all('a[href*="/place/"]', "els => els.map(e => e.getAttribute('href'))")
+    for h in hrefs:
+        m = re.search(r"/place/(\d+)", h or "")
+        if m:
+            return m.group(1)
+    raise RuntimeError(f"'{theater}' 의 네이버 플레이스 ID를 찾지 못함 (targets.json 에 place_id 를 직접 넣어 주세요)")
+
+
+def fetch_schedule(page, place_id, date):
+    url = f"https://m.place.naver.com/place/{place_id}/movie?datefilter={date}"
+    last_err = None
+    for _ in range(3):
+        try:
+            page.goto(url, wait_until="networkidle", timeout=60000)
+            page.wait_for_timeout(2000)
+            text = sq(page.inner_text("body"))
+            if "상영시간표" in text or re.search(r"\d{1,2}\.\d{1,2}\((?:오늘|[월화수목금토일])\)", text):
+                return text.split("이용약관")[0]
+            last_err = "페이지에 상영 정보가 없음: " + text[:200]
+        except Exception as e:
+            last_err = str(e)
+        page.wait_for_timeout(5000)
+    raise RuntimeError(f"{url}: {last_err}")
+
+
+def evaluate(text, t):
+    """returns (status, detail). status: 'found' | 'movie_no_format' | 'date_no_movie' | 'no_date'"""
     labels = re.findall(r"(\d{1,2})\.(\d{1,2})\((?:오늘|[월화수목금토일])\)", text)
-    print("dates on page:", [f"{m}.{d}" for m, d in labels])
-    want = (str(int(TARGET_DATE[5:7])), str(int(TARGET_DATE[8:10])))
+    want = (str(int(t["date"][5:7])), str(int(t["date"][8:10])))
     if want not in labels:
-        return "no_date", f"열린 날짜: {', '.join(f'{m}.{d}' for m, d in labels)}"
-
-    hits = [i for k in MOVIE_KEYWORDS for i in [text.find(k)] if i >= 0]
+        return "no_date", "열린 날짜: " + ", ".join(f"{m}.{d}" for m, d in labels)
+    kws = [k.strip() for k in t["movie"].split(",") if k.strip()]
+    hits = [i for k in kws for i in [text.find(k)] if i >= 0]
     if not hits:
-        if DEBUG:
-            print("PAGE:", text[:2000])
-        return "date_no_movie", text[:300]
+        return "date_no_movie", ""
     i = min(hits)
     s1 = text.find("상영시간표", i)
     s2 = text.find("상영시간표", s1 + 1)
     halls = text[s1 + len("상영시간표"): s2 if s2 > 0 else len(text)]
-    detail = text[i:s1].split("개봉일")[0].strip() + " | " + halls.strip()
-    print("movie block:", detail[:800])
-    m = re.search(re.escape(FORMAT_KEYWORD) + r"[^:]*?((?:\d{1,2}:\d{2}\s*)+)", halls, flags=re.I)
+    fmt = t.get("format") or ""
+    if not fmt:  # 상영관 상관없이 영화만
+        return ("found", halls.strip()) if re.search(r"\d{1,2}:\d{2}", halls) else ("movie_no_format", halls.strip())
+    m = re.search(re.escape(fmt) + r"[^:]*?((?:\d{1,2}:\d{2}\s*)+)", halls, flags=re.I)
     if m:
-        return "imax", m.group(0).strip()
-    return "movie_no_imax", detail
+        return "found", m.group(0).strip()
+    return "movie_no_format", halls.strip()[:200]
 
 
 def kakao_access_token():
@@ -98,7 +118,7 @@ def kakao_access_token():
     return r.json()["access_token"]
 
 
-def send_kakao(text):
+def send_kakao(text, link):
     if not NOTIFY:
         print("[NOTIFY=false] would send:", text)
         return
@@ -106,9 +126,10 @@ def send_kakao(text):
     template = {
         "object_type": "text",
         "text": text[:200],
-        "link": {"web_url": BOOK_URL, "mobile_web_url": BOOK_URL},
-        "button_title": "CGV 예매하기",
+        "link": {"web_url": link, "mobile_web_url": link},
+        "button_title": "예매하러 가기",
     }
+    r = None
     for attempt in range(3):
         try:
             r = requests.post(
@@ -126,23 +147,63 @@ def send_kakao(text):
     r.raise_for_status()
 
 
+def pretty_date(d):
+    return f"{int(d[5:7])}월 {int(d[8:10])}일"
+
+
 def main():
-    y, m, d = TARGET_DATE.split("-")
-    pretty = f"{int(m)}월 {int(d)}일"
-    status, detail = check()
-    print("STATUS:", status)
-    found = status == "imax"
-    if found:
-        send_kakao(f"🎬 예매 오픈!\nCGV 센텀시티 듄: 파트 3 IMAX\n{pretty} 회차가 열렸습니다.\n{detail}\n지금 예매하세요!")
-    elif DEBUG:
-        label = {"no_date": "날짜 미오픈", "date_no_movie": "날짜는 열림, 듄 없음",
-                 "movie_no_imax": "듄 있음, IMAX 없음"}.get(status, status)
-        send_kakao(f"[테스트] CGV 체크 정상 동작\n{pretty} 듄3 IMAX: {label}\n(오픈되면 다시 알려드려요)")
+    targets, is_test = load_targets()
+    done = set() if is_test else set(json.loads(STATE_FILE.read_text(encoding="utf-8")))
+    today = dt.datetime.now(KST).date().isoformat()
+    active = [t for t in targets if t["id"] not in done and t["date"] >= today]
+    print(f"targets={len(targets)} active={len(active)} done={sorted(done)}")
+
+    results = []
+    newly_done = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        ctx = browser.new_context(locale="ko-KR", viewport={"width": 420, "height": 2400}, user_agent=UA_MOBILE)
+        page = ctx.new_page()
+        cache = {}
+        for t in active:
+            if not t.get("place_id"):
+                t["place_id"] = resolve_place_id(page, t["theater"])
+                print(f"::notice::{t['theater']} -> place_id {t['place_id']} (targets.json 에 넣어 두면 더 빠릅니다)")
+            key = (t["place_id"], t["date"])
+            if key not in cache:
+                cache[key] = fetch_schedule(page, *key)
+            status, detail = evaluate(cache[key], t)
+            print(f"[{t['id']}] {t['theater']} {t['date']} {t['movie']} {t.get('format','')} -> {status} | {detail[:150]}")
+            results.append((t, status, detail))
+        browser.close()
+
+    for t, status, detail in results:
+        if status == "found":
+            link = f"https://m.place.naver.com/place/{t['place_id']}/movie?datefilter={t['date']}"
+            fmt = f" {t['format']}" if t.get("format") else ""
+            send_kakao(f"🎬 예매 오픈!\n{t['theater']} {t['movie']}{fmt}\n{pretty_date(t['date'])} 회차가 열렸습니다.\n{detail}\n지금 예매하세요!", link)
+            newly_done.append(t["id"])
+
+    if DEBUG and not newly_done:
+        label = {"no_date": "날짜 미오픈", "date_no_movie": "날짜 열림, 영화 없음", "movie_no_format": "영화 있음, 상영관 없음"}
+        lines = [f"- {t['theater']} {pretty_date(t['date'])} {t['movie']} {t.get('format','')}: {label.get(s, s)}"
+                 for t, s, _ in results]
+        send_kakao("[테스트] CGV 체크 정상 동작\n" + ("\n".join(lines) or "감시 중인 항목 없음"),
+                   "https://github.com/happycocoo/cgv-dune-alert")
+
+    all_done = False
+    if not is_test:
+        done.update(newly_done)
+        STATE_FILE.write_text(json.dumps(sorted(done), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        remaining = [t for t in targets if t["id"] not in done and t["date"] >= today]
+        all_done = len(remaining) == 0
+        print(f"newly_done={newly_done} remaining={len(remaining)}")
 
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a") as f:
-            f.write(f"found={'true' if found else 'false'}\n")
+            f.write(f"found={'true' if newly_done else 'false'}\n")
+            f.write(f"all_done={'true' if all_done else 'false'}\n")
 
 
 if __name__ == "__main__":

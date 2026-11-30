@@ -1,4 +1,4 @@
-name: CGV 센텀 듄3 IMAX 예매 알림
+name: CGV 예매 오픈 알림
 
 on:
   schedule:
@@ -6,9 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       debug:
-        description: "테스트 모드 (결과와 상관없이 카톡 발송)"
+        description: "테스트 모드 (아래 1건만 확인, 결과와 상관없이 카톡 발송)"
         type: boolean
         default: true
+      theater:
+        description: "(테스트용) 극장 이름 (예: CGV 용산아이파크몰)"
+        default: "CGV 센텀시티"
       target_date:
         description: "(테스트용) 확인할 날짜 YYYY-MM-DD"
         default: "2027-01-01"
@@ -24,8 +27,8 @@ on:
         default: true
 
 permissions:
-  actions: write   # 오픈 감지 후 워크플로 자동 비활성화용
-  contents: read
+  actions: write    # 모든 항목 알림 후 워크플로 자동 비활성화용
+  contents: write   # notified.json (알림 보낸 항목) 저장용
 
 concurrency:
   group: cgv-check
@@ -50,14 +53,23 @@ jobs:
           KAKAO_REST_API_KEY: ${{ secrets.KAKAO_REST_API_KEY }}
           KAKAO_REFRESH_TOKEN: ${{ secrets.KAKAO_REFRESH_TOKEN }}
           KAKAO_CLIENT_SECRET: ${{ secrets.KAKAO_CLIENT_SECRET }}
-          TARGET_DATE: ${{ inputs.target_date || '2027-01-01' }}
-          MOVIE_KEYWORDS: ${{ inputs.movie || '듄' }}
-          FORMAT_KEYWORD: ${{ inputs.format || 'IMAX' }}
+          TEST_DATE: ${{ inputs.debug == true && inputs.target_date || '' }}
+          TEST_THEATER: ${{ inputs.debug == true && inputs.theater != 'CGV 센텀시티' && inputs.theater || '' }}
+          TEST_MOVIE: ${{ inputs.movie }}
+          TEST_FORMAT: ${{ inputs.format }}
           NOTIFY: ${{ inputs.notify == false && 'false' || 'true' }}
           DEBUG: ${{ inputs.debug || 'false' }}
         run: python check_cgv.py
-      - name: 알림 보낸 뒤 자동 중지 (중복 알림 방지)
+      - name: 알림 보낸 항목 저장
         if: steps.check.outputs.found == 'true' && inputs.debug != true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add notified.json
+          git commit -m "알림 완료 항목 기록" || exit 0
+          for i in 1 2 3; do git pull --rebase -q && git push && break; sleep 5; done
+      - name: 모든 항목 알림 끝나면 자동 중지
+        if: steps.check.outputs.all_done == 'true' && inputs.debug != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow disable "${{ github.workflow }}" --repo "${{ github.repository }}"
