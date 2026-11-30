@@ -14,5 +14,13 @@
     "date": "2026-12-25",
     "movie": "둠스데이",
     "format": ""
+  },
+  {
+    "id": "yongsan-dune3-imax-20261221",
+    "theater": "CGV 용산아이파크몰",
+    "place_id": "12298207",
+    "date": "2026-12-21",
+    "movie": "듄",
+    "format": "IMAX"
   }
 ]
