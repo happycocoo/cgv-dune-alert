@@ -1,0 +1,22 @@
+name: probe (임시 진단)
+on: workflow_dispatch
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install playwright==1.47.0 requests && python -m playwright install --with-deps chromium
+      - name: probe
+        run: |
+          python - <<'PY'
+          import re, check_cgv as c
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              b = p.chromium.launch(); ctx = b.new_context(locale="ko-KR", viewport={"width":420,"height":2400}, user_agent=c.UA_MOBILE)
+              t = c.fetch_schedule(ctx.new_page(), "13082085", "2026-12-23")
+              b.close()
+          parts = t.split("개봉일")
+          print("FULL:", t)
+          PY
